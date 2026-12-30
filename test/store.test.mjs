@@ -11,7 +11,7 @@ const reply = (enabled = true, extra = {}, status = 200) => Response.json({
   }, ...extra,
 }, { status })
 
-function view(t) {
+function view(t, factory) {
   const original = { fetch: globalThis.fetch, window: globalThis.window }
   const hooks = new Map(), timers = new Map(), calls = [], writes = []
   let timer = 0
@@ -26,7 +26,7 @@ function view(t) {
     assert.equal(url, '/api/dsh-yulia/providers')
     calls.push({ signal: options.signal, body: JSON.parse(options.body), resolve, reject })
   })
-  const store = createStore()
+  const store = createStore(factory)
   const dispose = store.start()
   t.after(() => { dispose(); Object.assign(globalThis, original) })
   const fire = ms => {
@@ -133,4 +133,109 @@ test('plain-text errors have a bounded retry and never expose raw server respons
   calls[3].resolve(reply())
   await read
   assert.equal(store.get().error, '')
+})
+
+const snapshot = (provider, status = 200) => reply(true, {
+  error: status === 200 ? '' : '等待 DSH 服务就绪',
+  providers: {
+    gpt: { active: true, enabled: true, names: ['chatgpt-yulia'] },
+    acp: { enabled: true, active: false, names: [], ...provider },
+  },
+}, status)
+
+test('an activation retry while waiting never repeats a POST write and catches late readiness', async t => {
+  const { store, calls, timers, fire } = view(t)
+  calls[0].resolve(snapshot({ waiting: true }))
+  await tick()
+  const retry = store.change('acp', true)
+  calls[1].resolve(snapshot({ waiting: true }, 409))
+  await retry
+  assert.match(store.get().error, /等待/)
+  fire(500)
+  assert.deepEqual(calls[2].body, { action: 'read' })
+  calls[2].resolve(snapshot({ active: true, names: ['fresh'] }))
+  await tick()
+  assert.equal(store.get().providers.acp.active, true)
+  assert.equal(store.get().error, '')
+  assert.equal(timers.size, 0)
+})
+
+test('slow changes stay refreshable after bounded polling and a manual read starts a new budget', async t => {
+  const { store, calls, timers, fire } = view(t)
+  let delay = 0
+  for (let i = 0; i < 20; i++) {
+    calls[i].resolve(snapshot({ changing: true }))
+    await tick()
+    if (!timers.size) break
+    const [task] = timers.values()
+    delay += task.ms
+    fire(task.ms)
+  }
+  assert.ok(delay > 5850 && delay <= 20000)
+  assert.equal(timers.size, 0)
+  assert.equal(store.get().delayed, true)
+  assert.equal(store.change('acp', false), undefined)
+  const read = store.refresh()
+  calls.at(-1).resolve(snapshot({ changing: true }))
+  await read
+  assert.equal(store.get().delayed, false)
+  fire(500)
+  calls.at(-1).resolve(snapshot({ enabled: false }))
+  await tick()
+  assert.ok(calls.every(c => c.body.action === 'read'))
+  assert.equal(store.get().providers.acp.enabled, false)
+  assert.equal(timers.size, 0)
+})
+
+test('saving models blocks just that switch and preserves the peer client across reads', async t => {
+  let saving = true
+  const { store, calls } = view(t, key => ({
+    saving: () => key === 'gpt' && saving, dispose() {},
+  }))
+  calls[0].resolve(reply())
+  await tick()
+  const gpt = store.get().clients.gpt
+  assert.equal(store.change('gpt', false), undefined)
+  assert.equal(calls.length, 1)
+  const peer = store.change('acp', false)
+  calls[1].resolve(snapshot({ enabled: false }))
+  await peer
+  assert.equal(store.get().clients.gpt, gpt)
+  assert.equal(store.get().clients.acp, undefined)
+  saving = false
+  const write = store.change('gpt', false)
+  calls[2].resolve(reply(false))
+  await write
+  assert.equal(store.get().clients.gpt, undefined)
+  assert.deepEqual(store.get().interrupted, {})
+})
+
+test('a missed off/on invalidates stale clients, warns about pending edits and disposes once', async t => {
+  const gone = []
+  const { store, calls, dispose } = view(t, (key, firstLoad) => ({
+    firstLoad, saving: () => key === 'acp', dispose() { gone.push(key) },
+  }))
+  const active = { active: true, names: ['custom'], instance: 'one' }
+  calls[0].resolve(snapshot(active))
+  await tick()
+  const before = store.get().clients
+  assert.equal(before.acp.firstLoad, true)
+  const read = store.refresh()
+  calls[1].resolve(snapshot({ ...active, instance: 'two' }))
+  await read
+  const after = store.get().clients
+  assert.equal(before.gpt, after.gpt)
+  assert.notEqual(before.acp, after.acp)
+  assert.equal(after.acp.firstLoad, false)
+  assert.deepEqual(gone, ['acp'])
+  assert.equal(store.get().interrupted.acp, true)
+  store.acknowledge('acp')
+  assert.equal(store.get().interrupted.acp, false)
+  const alias = store.refresh()
+  calls[2].resolve(snapshot({ ...active, names: ['renamed'], instance: 'two' }))
+  await alias
+  assert.notEqual(store.get().clients.acp, after.acp)
+  dispose()
+  dispose()
+  assert.deepEqual(gone, ['acp', 'acp', 'gpt', 'acp'])
 })

@@ -34,7 +34,8 @@ const fixtureA = {
   doctor: { enabled: false, clash: { enabled: false } },
 }
 const fixtureG = { proxy: { mode: 'inherit' }, autoRepair: false }
-writeFileSync(process.env.DSH_AGY_LOCAL_FILE, JSON.stringify(fixtureA), { flag: 'wx' })
+// Intentionally invalid on first import, before Node caches any ACP modules.
+writeFileSync(process.env.DSH_AGY_LOCAL_FILE, '{', { flag: 'wx' })
 writeFileSync(process.env.DSH_GPT_LOCAL_FILE, JSON.stringify(fixtureG), { flag: 'wx' })
 const paths = { a: join(pkg, 'antigravity-acp', 'index.js'), g: join(pkg, 'chatgpt', 'index.js') }
 const plugins = {}
@@ -442,6 +443,48 @@ async function sampleBatch(cycle) {
     heap, external, ab, code, bytecode, source, contexts, detached, handles, ...spaces, resources,
   }))
 }
+async function checkRecovery() {
+  installed = await ctx.plugin(parent)
+  const first = await control()
+  assert.ok(first.gpt.active && !first.acp.active && first.acp.error)
+  assert.equal(first.acp.waiting, false)
+  assert.equal(readFileSync(process.env.DSH_AGY_LOCAL_FILE, 'utf8'), '{')
+  live.add('g')
+  check()
+  writeFileSync(process.env.DSH_AGY_LOCAL_FILE, JSON.stringify(fixtureA))
+  await mount('a')
+  assert.equal((await control()).gpt.instance, first.gpt.instance)
+  console.log('PASS corrected ACP file loads in the same host without restarting GPT')
+
+  // Stop precisely inside a cold prepareCall without using a wall-clock delay.
+  const proto = plugins.g.Runtime.prototype
+  const original = proto.models
+  let entered, release
+  const started = new Promise(resolve => { entered = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  proto.models = async function (...args) {
+    entered()
+    await gate
+    return original.apply(this, args)
+  }
+  try {
+    const pending = llm.prepareCall({ ...primary, signal: AbortSignal.timeout(8000) })
+    await Promise.race([started, pending.then(() => assert.fail('missing cold lookup'))])
+    assert.equal((await control('g', false, 409)).gpt.active, true)
+    release()
+    assert.equal((await pending).config.model, primary.model)
+  } finally {
+    release()
+    proto.models = original
+  }
+  await dispose('g')
+  assert.notEqual((await control('g', true)).gpt.instance, first.gpt.instance)
+  live.add('g')
+  check()
+  await unmountRoot()
+  await verifyIdle()
+  console.log('PASS GPT preparation blocks disabling until the lookup settles')
+}
 async function checkStartup() {
   assert.equal(registry.size + cli.size, 0)
   for (const keys of [[], ['g'], ['a']]) {
@@ -470,6 +513,7 @@ async function checkStartup() {
 const memory = []
 
 try {
+  await checkRecovery()
   await checkStartup()
   for (let i = 0; i < Number(repeat); i++) {
     const order = i % 2 ? ['a', 'g'] : ['g', 'a']

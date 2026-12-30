@@ -1994,24 +1994,21 @@ background: color-mix(in srgb, currentColor 25%, transparent); margin: 0; paddin
   }
 
   return {
-    Panel, Badge,
-    setup(ctx) {
-      modelStopped = false
-      if (ctx.effect) ctx.effect(() => {
-        const remove = installStyles()
-        return () => {
-          stopModels()
-          retireRefresh()
-          snapshot = emptyStatus
-          listeners.clear()
-          minuteListeners.clear()
-          if (timer != null) window.clearInterval(timer)
-          if (minuteTimer != null) window.clearInterval(minuteTimer)
-          timer = minuteTimer = null
-          remove()
-        }
-      })
-      else installStyles()
+    Panel, Badge, subscribeModels,
+    saving: () => modelState.pending.some(edit => edit.action !== 'read'),
+    setup() {
+      const remove = installStyles()
+      return () => {
+        stopModels()
+        retireRefresh()
+        snapshot = emptyStatus
+        listeners.clear()
+        minuteListeners.clear()
+        if (timer != null) window.clearInterval(timer)
+        if (minuteTimer != null) window.clearInterval(minuteTimer)
+        timer = minuteTimer = null
+        remove()
+      }
     },
   }
 }

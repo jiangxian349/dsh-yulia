@@ -54,7 +54,10 @@ expected.add('package.json')
 const output = execFileSync(process.execPath, [
   process.env.npm_execpath, 'pack', '--offline', '--ignore-scripts', '--json', '--pack-destination', working,
 ], { cwd: stage, encoding: 'utf8', windowsHide: true })
-const [artifact] = JSON.parse(output)
+// npm 12 keys pack results by package name. Earlier versions use an array.
+const results = Object.values(JSON.parse(output))
+assert.equal(results.length, 1, 'Expected exactly one packed plugin')
+const [artifact] = results
 assert.equal(artifact.name, manifest.name)
 assert.equal(artifact.version, manifest.version)
 assert.deepEqual(artifact.files.map(f => f.path).sort(), [...expected].sort())

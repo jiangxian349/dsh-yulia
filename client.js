@@ -2359,28 +2359,26 @@ background: color-mix(in srgb, currentColor 25%, transparent); margin: 0; paddin
 		return {
 			Panel,
 			Badge,
-			setup(ctx) {
-				modelStopped = false;
-				if (ctx.effect) ctx.effect(() => {
-					const remove = installStyles();
-					return () => {
-						stopModels();
-						retireRefresh();
-						snapshot = emptyStatus;
-						listeners.clear();
-						minuteListeners.clear();
-						if (timer != null) window.clearInterval(timer);
-						if (minuteTimer != null) window.clearInterval(minuteTimer);
-						timer = minuteTimer = null;
-						remove();
-					};
-				});
-				else installStyles();
+			subscribeModels,
+			saving: () => modelState.pending.some((edit) => edit.action !== "read"),
+			setup() {
+				const remove = installStyles();
+				return () => {
+					stopModels();
+					retireRefresh();
+					snapshot = emptyStatus;
+					listeners.clear();
+					minuteListeners.clear();
+					if (timer != null) window.clearInterval(timer);
+					if (minuteTimer != null) window.clearInterval(minuteTimer);
+					timer = minuteTimer = null;
+					remove();
+				};
 			}
 		};
 	}
 	// ui/acp.js
-	function createAcp(require) {
+	function createAcp(require, { restoreCache = true, instance } = {}) {
 		const React = require("react");
 		const h = React.createElement;
 		const recentReads = [];
@@ -2563,12 +2561,13 @@ background: color-mix(in srgb, currentColor 25%, transparent); margin: 0; paddin
 				const raw = window.localStorage.getItem(CACHE_KEY);
 				if (!raw) return null;
 				const parsed = JSON.parse(raw);
+				if (instance && parsed?.instance !== instance) return null;
 				return typeof parsed?.data?.routeScope === "string" && parsed.data.routeScope && Number.isFinite(parsed.at) && hasValidQuota(parsed.data) ? parsed : null;
 			} catch {
 				return null;
 			}
 		}
-		let restored = readCache();
+		let restored = restoreCache ? readCache() : null;
 		let snapshot = null;
 		let lastGoodSnapshot = null;
 		let lastError = null;
@@ -2721,7 +2720,10 @@ background: color-mix(in srgb, currentColor 25%, transparent); margin: 0; paddin
 			if (hasValidQuota(next?.data)) {
 				lastGoodSnapshot = next;
 				if (next.data.routeScope) try {
-					window.localStorage.setItem(CACHE_KEY, JSON.stringify(next));
+					window.localStorage.setItem(CACHE_KEY, JSON.stringify({
+						...next,
+						instance
+					}));
 				} catch {}
 			}
 			notify();
@@ -5400,11 +5402,11 @@ white-space: pre-line; line-height: 1.55
 				readProviders(attempt + 1);
 			}, 500 * (attempt + 1));
 		}
-		function useProvider(provider) {
+		function useProvider(provider, confirmed) {
 			const [, bump] = React.useReducer((n) => n + 1, 0);
 			const known = provider && (provider === "antigravity" || provider.startsWith("antigravity-") || providers?.has(provider) || accountsOf(snapshot?.data).some((a) => a.provider === provider) || accountsOf(lastGoodSnapshot?.data).some((a) => a.provider === provider));
 			React.useEffect(() => {
-				if (!provider || known || provider === "chatgpt-yulia" || provider === "deepseek") return;
+				if (confirmed !== void 0 || !provider || known || provider === "chatgpt-yulia" || provider === "deepseek") return;
 				if (providers) {
 					if (providers.has(provider)) bump();
 					return;
@@ -5415,18 +5417,22 @@ white-space: pre-line; line-height: 1.55
 					aliasListeners.delete(bump);
 					if (!aliasListeners.size) stopProviderRead();
 				};
-			}, [provider, known]);
-			return Boolean(known);
+			}, [
+				provider,
+				known,
+				confirmed
+			]);
+			return confirmed === void 0 ? Boolean(known) : confirmed === provider;
 		}
 		function selectionKey(directory) {
 			const current = directory?.getSnapshot()?.current;
 			return (current?.provider ?? "") + "\0" + (current?.model ?? current?.id ?? "");
 		}
-		function Badge({ directory }) {
+		function Badge({ directory, confirmed }) {
 			const subscribe = React.useCallback((fn) => directory.subscribe(fn), [directory]);
 			const read = () => selectionKey(directory);
 			const [provider, currentModel] = React.useSyncExternalStore(subscribe, read, read).split("\0");
-			const enabled = useProvider(provider);
+			const enabled = useProvider(provider, confirmed);
 			useMinuteTick(enabled);
 			const { state, lastGood, error, manualRefreshing } = useSubscription(enabled, provider);
 			const [feedback, setFeedback] = React.useState("idle");
@@ -5528,35 +5534,29 @@ white-space: pre-line; line-height: 1.55
 		return {
 			Panel,
 			Badge,
+			subscribeModels,
+			saving: () => modelState.pending.some((edit) => edit.action !== "read"),
 			setup(ctx) {
-				disposed = false;
-				modelStopped = false;
 				try {
 					modelDirectoriesForPanel = ctx.get?.("modelDirectories");
 				} catch {}
-				if (typeof ctx.effect === "function") ctx.effect(() => {
-					const remove = installStyles();
-					return () => {
-						disposed = true;
-						stopModels();
-						remove();
-						stopPolling();
-						for (const cancel of requests) cancel();
-						listeners.clear();
-						minuteListeners.clear();
-						if (minuteTimer) window.clearInterval(minuteTimer);
-						minuteTimer = null;
-						aliasListeners.clear();
-						stopProviderRead();
-						providers = void 0;
-						snapshot = lastGoodSnapshot = null;
-						restored = readCache();
-						lastError = null;
-						everAttempted = false;
-						modelDirectoriesForPanel = void 0;
-					};
-				});
-				else installStyles();
+				const remove = installStyles();
+				return () => {
+					disposed = true;
+					stopModels();
+					remove();
+					stopPolling();
+					for (const cancel of requests) cancel();
+					listeners.clear();
+					minuteListeners.clear();
+					if (minuteTimer) window.clearInterval(minuteTimer);
+					minuteTimer = null;
+					aliasListeners.clear();
+					stopProviderRead();
+					providers = void 0;
+					snapshot = lastGoodSnapshot = restored = null;
+					modelDirectoriesForPanel = void 0;
+				};
 			}
 		};
 	}
@@ -5589,14 +5589,27 @@ white-space: pre-line; line-height: 1.55
 		else install(ctx);
 	}
 	// ui/store.js
-	function createStore() {
+	const keys$1 = ["gpt", "acp"];
+	const pollDelays = [
+		500,
+		1e3,
+		1500,
+		1500,
+		1500,
+		2e3,
+		3e3,
+		4e3
+	];
+	function createStore(createClient) {
 		const listeners = /* @__PURE__ */ new Set();
 		let state = {
 			providers: null,
+			clients: {},
+			interrupted: {},
 			pending: "",
 			error: ""
 		};
-		let job, stopped = false, retry, attempts = 0, dirty = false;
+		let job, stopped = false, retry, polls = 0, failures = 0, dirty = false;
 		const event = "dsh-yulia.provider-change";
 		const publish = (patch) => {
 			if (stopped) return;
@@ -5606,6 +5619,25 @@ white-space: pre-line; line-height: 1.55
 			};
 			for (const listener of listeners) listener();
 		};
+		function reconcile(providers) {
+			const clients = { ...state.clients };
+			const interrupted = { ...state.interrupted };
+			for (const key of keys$1) {
+				const next = providers[key];
+				const prev = state.providers?.[key];
+				if (next.active && prev?.active && next.instance === prev.instance && next.names.length === prev.names.length && next.names.every((name, i) => name === prev.names[i])) continue;
+				if (clients[key]) {
+					if (clients[key].saving()) interrupted[key] = true;
+					clients[key].dispose();
+					delete clients[key];
+				}
+				if (next.active && createClient) clients[key] = createClient(key, !prev, next.instance);
+			}
+			return {
+				clients,
+				interrupted
+			};
+		}
 		const invalidate = () => {
 			if (job) dirty = true;
 			else refresh();
@@ -5613,18 +5645,25 @@ white-space: pre-line; line-height: 1.55
 		const storage = (e) => {
 			if (e.key === event) invalidate();
 		};
-		const refresh = () => run({ action: "read" });
+		const poll = () => run({ action: "read" });
+		const refresh = () => {
+			polls = failures = 0;
+			return poll();
+		};
 		function run(body) {
 			if (stopped || job) return;
 			const writing = body.action === "set";
 			const ctl = job = new AbortController();
 			window.clearTimeout(retry);
 			const timeout = window.setTimeout(() => ctl.abort(), 12e3);
-			if (writing) publish({
-				pending: body.provider,
-				error: "",
-				errorProvider: ""
-			});
+			if (writing) {
+				polls = failures = 0;
+				publish({
+					pending: body.provider,
+					error: "",
+					errorProvider: ""
+				});
+			}
 			const cancelled = new Promise((_, reject) => {
 				ctl.signal.addEventListener("abort", () => reject(Error("cancelled")), { once: true });
 			});
@@ -5644,13 +5683,19 @@ white-space: pre-line; line-height: 1.55
 			return Promise.race([request(), cancelled]).then(({ response, data }) => {
 				if (stopped || job !== ctl) return;
 				if (ctl.signal.aborted) throw Error("timeout");
-				if (!data?.providers || !["gpt", "acp"].every((key) => {
+				if (!data?.providers || !keys$1.every((key) => {
 					const provider = data.providers[key];
 					return typeof provider?.enabled === "boolean" && typeof provider.active === "boolean" && Array.isArray(provider.names);
 				})) throw Error("missing state");
 				const error = data.ok && response.ok ? "" : data.error || "请重新读取订阅状态。";
+				failures = 0;
+				const pending = !data.readOnly && Object.values(data.providers).some((p) => p.changing || p.waiting || p.enabled && !p.active && !p.error);
+				if (!pending) polls = 0;
+				const delayed = pending && polls >= pollDelays.length;
 				publish({
+					...reconcile(data.providers),
 					providers: data.providers,
+					delayed,
 					readOnly: !!data.readOnly,
 					error,
 					errorProvider: writing && !data.readOnly ? body.provider : ""
@@ -5658,16 +5703,14 @@ white-space: pre-line; line-height: 1.55
 				if (writing && !error) try {
 					window.localStorage.setItem(event, String(Date.now()));
 				} catch {}
-				if (!error && Object.values(data.providers).some((p) => p.changing || p.enabled && !p.active && !p.error)) {
-					if (attempts++ < 4) retry = window.setTimeout(refresh, 500 * attempts);
-				} else attempts = 0;
+				if (pending && !delayed) retry = window.setTimeout(poll, pollDelays[polls++]);
 			}).catch(() => {
 				if (stopped || job !== ctl) return;
 				publish({
 					errorProvider: writing ? body.provider : "",
 					error: writing ? "未收到切换结果，请刷新确认。" : "暂时无法读取订阅状态。"
 				});
-				if (attempts++ < 2) retry = window.setTimeout(refresh, 1e3 * attempts);
+				if (failures++ < 2) retry = window.setTimeout(poll, 1e3 * failures);
 			}).finally(() => {
 				window.clearTimeout(timeout);
 				if (job !== ctl) return;
@@ -5686,8 +5729,16 @@ white-space: pre-line; line-height: 1.55
 				return () => listeners.delete(fn);
 			},
 			refresh,
+			poll,
+			acknowledge(provider) {
+				publish({ interrupted: {
+					...state.interrupted,
+					[provider]: false
+				} });
+			},
 			change(provider, enabled) {
-				if (state.pending || stopped || state.readOnly) return;
+				if (state.pending || stopped || state.readOnly || state.providers?.[provider]?.changing) return;
+				if (!enabled && state.clients[provider]?.saving()) return;
 				job?.abort();
 				job = void 0;
 				return run({
@@ -5701,12 +5752,14 @@ white-space: pre-line; line-height: 1.55
 				window.addEventListener?.("storage", storage);
 				refresh();
 				return () => {
+					if (stopped) return;
 					stopped = true;
 					window.removeEventListener?.("focus", invalidate);
 					window.removeEventListener?.("storage", storage);
 					window.clearTimeout(retry);
 					job?.abort();
 					listeners.clear();
+					for (const client of Object.values(state.clients)) client.dispose();
 				};
 			}
 		};
@@ -5718,6 +5771,8 @@ white-space: pre-line; line-height: 1.55
 	};
 	const keys = Object.keys(labels);
 	const tabKey = "dsh-yulia.tab";
+	const noSubscription = () => () => {};
+	const idle = () => false;
 	function initialTab() {
 		try {
 			const key = window.localStorage.getItem(tabKey);
@@ -5756,15 +5811,19 @@ white-space: pre-line; line-height: 1.55
 			return {
 				inject: ["slots", "modelDirectories"],
 				apply(ctx) {
-					const store = createStore();
-					const parts = {
-						gpt: createGpt(require),
-						acp: createAcp(require)
-					};
+					const store = createStore((key, firstLoad, instance) => {
+						const client = key === "gpt" ? createGpt(require) : createAcp(require, {
+							restoreCache: firstLoad,
+							instance
+						});
+						return {
+							...client,
+							dispose: client.setup(ctx)
+						};
+					});
 					const directories = ctx.get?.("modelDirectories");
 					const useStatus = () => React.useSyncExternalStore(store.subscribe, store.get, store.get);
 					ctx.effect(styles);
-					for (const part of Object.values(parts)) part.setup(ctx);
 					ctx.effect(() => store.start());
 					function Panel(props) {
 						const state = useStatus();
@@ -5772,8 +5831,24 @@ white-space: pre-line; line-height: 1.55
 						const id = React.useId();
 						const key = selection || (state.providers?.acp.enabled && !state.providers.gpt.enabled ? "acp" : "gpt");
 						const current = state.providers?.[key];
+						const client = state.clients[key];
+						const saving = React.useSyncExternalStore(client?.subscribeModels ?? noSubscription, client?.saving ?? idle, idle);
 						const changing = state.pending === key || current?.changing;
-						const busy = !!state.pending || !!current?.changing;
+						const busy = !!state.pending || !!current?.changing || saving;
+						React.useEffect(() => {
+							if (!selection && current) select(key);
+						}, [
+							selection,
+							key,
+							current
+						]);
+						React.useEffect(() => {
+							if (!state.delayed) return;
+							const timer = window.setInterval(() => {
+								if (document.visibilityState !== "hidden") store.poll();
+							}, 15e3);
+							return () => window.clearInterval(timer);
+						}, [state.delayed]);
 						const choose = (next) => {
 							select(next);
 							try {
@@ -5792,8 +5867,10 @@ white-space: pre-line; line-height: 1.55
 							choose(keys[next]);
 							e.currentTarget.parentElement.children[next].focus();
 						};
-						const feedback = (!state.errorProvider || state.errorProvider === key ? state.error : "") || current?.error;
-						const retry = !state.readOnly && current?.enabled && !current.active && !!current.error;
+						const localError = !state.errorProvider || state.errorProvider === key ? state.error : "";
+						const waiting = current?.waiting;
+						const feedback = localError || current?.error || (waiting ? "等待 DSH 服务就绪，请稍后重试。" : current?.changing && state.delayed ? "切换时间较长，正在等待 DSH 确认。" : "");
+						const retry = !state.readOnly && current?.enabled && !current.active && !changing && !!(current.error || waiting);
 						const ready = current?.active && !current.changing;
 						return h("div", null, h("div", { className: "yulia-bar" }, h("div", {
 							role: "tablist",
@@ -5816,23 +5893,33 @@ white-space: pre-line; line-height: 1.55
 							"aria-label": "启用 " + labels[key],
 							"aria-checked": !!current?.enabled,
 							disabled: !current || busy || state.readOnly,
-							onClick: () => store.change(key, !current.enabled)
-						}, changing ? "切换中…" : !current ? "读取中…" : current.enabled ? "已启用" : "已停用", h("i", { "aria-hidden": true }))), h("div", {
+							title: saving ? "正在保存模型选择，保存完成后可停用。" : void 0,
+							onClick: () => {
+								choose(key);
+								store.change(key, !current.enabled);
+							}
+						}, saving ? "保存中…" : changing ? "切换中…" : !current ? "读取中…" : current.enabled ? "已启用" : "已停用", h("i", { "aria-hidden": true }))), h("div", {
 							id: id + "-panel",
 							role: "tabpanel",
 							"aria-labelledby": id + "-" + key
-						}, feedback && h("div", {
+						}, state.interrupted[key] && h("div", {
 							className: "yulia-notice",
 							role: "alert"
+						}, "服务切换时模型选择还未保存完，请核对模型列表。", h("button", {
+							type: "button",
+							onClick: () => store.acknowledge(key)
+						}, "知道了")), feedback && h("div", {
+							className: "yulia-notice",
+							role: waiting ? "status" : "alert"
 						}, feedback, h("button", {
 							type: "button",
-							disabled: busy,
+							disabled: !!state.pending,
 							onClick: retry ? () => store.change(key, true) : store.refresh
-						}, retry ? "重试加载" : "刷新状态")), ready ? h(parts[key].Panel, {
+						}, retry ? "重试加载" : "刷新状态")), ready ? h("div", { inert: state.pending === key }, h(client.Panel, {
 							...props,
 							key,
 							directories
-						}) : !feedback && h("div", {
+						})) : !feedback && h("div", {
 							className: "yulia-notice",
 							role: "status"
 						}, current && !current.enabled && !changing ? labels[key] + " 已停用。配置和模型偏好已保留，可随时重新启用。" : "正在读取订阅状态…", !busy && current?.enabled && h("button", {
@@ -5841,14 +5928,15 @@ white-space: pre-line; line-height: 1.55
 						}, "刷新状态"))));
 					}
 					function Badge({ directory }) {
-						const { providers } = useStatus();
+						const { providers, clients } = useStatus();
 						const subscribe = React.useCallback((fn) => directory.subscribe(fn), [directory]);
 						const read = () => directory.getSnapshot()?.current?.provider || "";
 						const provider = React.useSyncExternalStore(subscribe, read, read);
 						const key = keys.find((k) => providers?.[k].active && providers[k].names?.includes(provider));
-						return key ? h(parts[key].Badge, {
+						return key ? h(clients[key].Badge, {
 							directory,
-							key
+							key,
+							confirmed: provider
 						}) : null;
 					}
 					registerSlots(ctx, Panel, Badge);

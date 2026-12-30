@@ -11,7 +11,8 @@ export function componentSource(provider) {
     factory(require) {
       const { setup, Panel, Badge } = (${create})(require)
       return { apply(ctx) {
-        setup(ctx)
+        if (ctx.effect) ctx.effect(() => setup(ctx))
+        else setup(ctx)
         const settings = ${provider === 'gpt'} ?
           props => require('react').createElement(Panel, { ...props, directories: ctx.get?.('modelDirectories') }) :
           Panel

@@ -1656,6 +1656,37 @@ test('unload immediately invalidates cached status and model data for stale hand
   assert.deepEqual(await adapter.listModels(), [])
 })
 
+test('overlapping preparations protect the adapter until cancelled or rejected, picker reads stay independent', async t => {
+  const before = process.env.DSH_GPT_LOCAL_FILE
+  process.env.DSH_GPT_LOCAL_FILE = fileURLToPath(new URL('./missing-local-settings.json', import.meta.url))
+  t.after(() => {
+    if (before === undefined) delete process.env.DSH_GPT_LOCAL_FILE
+    else process.env.DSH_GPT_LOCAL_FILE = before
+  })
+  let adapter, busy
+  const pending = []
+  t.mock.method(Runtime.prototype, 'models', () => new Promise(resolve => pending.push(resolve)))
+  apply({
+    effect(fn) { t.after(fn()) },
+    llm: { registerAdapter(_, value) { adapter = value } },
+  }, { onReady(_, check) { busy = check } })
+  const picker = adapter.listModels()
+  assert.equal(busy(), false)
+  const abort = new AbortController()
+  const first = adapter.prepareCall(PROVIDER, model, abort.signal)
+  const second = adapter.prepareCall(PROVIDER, model)
+  assert.equal(busy(), true)
+  abort.abort()
+  await assert.rejects(first, { code: 'ABORTED' })
+  assert.equal(busy(), true)
+  pending[2](new Map())
+  await assert.rejects(second, { code: 'UNKNOWN_MODEL' })
+  assert.equal(busy(), false)
+  pending[1](new Map())
+  pending[0](new Map())
+  assert.deepEqual(await picker, [])
+})
+
 test('a partially registered plugin rolls back all routes, the adapter and the sweep timer', async t => {
   const key = 'DSH_GPT_LOCAL_FILE'
   const before = process.env[key]

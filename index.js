@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { readSettings, saveSettings } from './shared/settings.js'
@@ -42,9 +43,10 @@ export function createManager(ctx, file, loaders = modules) {
     return Object.fromEntries(keys.map(key => {
       const { enabled, online, changing, error } = slots[key]
       return [key, {
-        enabled, active: online, changing, error: error || (
-          !fileError && enabled && !online && !changing ? '等待 DSH 服务就绪，请稍后重试。' : ''
-        ),
+        enabled, active: online, changing, error,
+        waiting: !fileError && enabled && !online && !changing && !error,
+        // Distinguish two activations even if a second window missed "off".
+        instance: online ? slots[key].instance : null,
         names: online ? [...slots[key].providers] : [],
       }]
     }))
@@ -64,15 +66,24 @@ export function createManager(ctx, file, loaders = modules) {
         name: 'yulia-' + key,
         inject: mod.inject,
         apply(scope) {
+          let disposed = false
           scope.effect(() => () => {
+            disposed = true
+            const wasOnline = slot.online
             slot.online = false
             slot.busy = undefined
+            if (wasOnline && !slot.changing && !stopped) publish(slot.providers)
           })
           mod.apply(scope, { onReady(names, busy) {
+            if (disposed || stopped) return
             slot.error = ''
             slot.providers = names
             slot.busy = busy
+            slot.instance = randomUUID()
             slot.online = true
+            // Cordis can satisfy an injection after mount() has returned.
+            // Immediate activation is already published by change().
+            if (!slot.changing && !stopped) publish(names)
           } })
         },
       })
@@ -121,9 +132,11 @@ export function createManager(ctx, file, loaders = modules) {
         await mount(key)
         if (stopped) return unavailable
         if (slot.error) return slot.error
-        if (!slot.online && !slot.enabled) {
-          await unmount(slot)
-          return 'DSH 服务尚未就绪，稍后再启用。'
+        if (!slot.online) {
+          // An existing preference keeps waiting for late host dependencies.
+          // A new preference is committed only once the adapter is usable.
+          if (!slot.enabled) await unmount(slot)
+          return slot.enabled ? '等待 DSH 服务就绪，请稍后重试。' : 'DSH 服务尚未就绪，稍后再启用。'
         }
       }
       // Do not release the running provider if saving its preference failed.

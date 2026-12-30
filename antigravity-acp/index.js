@@ -34,7 +34,7 @@ import { join } from 'node:path'
 import { engine, native } from '../shared/native.js'
 import { BridgeLog } from './diagnostics.js'
 import { blockHashOf, captureHistory, historyEntries, isHistory } from './history.js'
-import { DEFAULT_STALL_TIMEOUT_SEC, deployment, doctorConfig, proxyConfig, requireSsh, routes, toolsConfig } from './deployment.js'
+import { DEFAULT_STALL_TIMEOUT_SEC, deploymentConfig, doctorConfig, proxyConfig, requireSsh, screenshotDirectory, toolsConfig } from './deployment.js'
 import { getClashState } from './doctor/clash.js'
 import { buildLocalAgySpawnSpec, defaultAgyHome, discoverActiveProxy, isLocalRoute, isMockAcpCommand, resolveAgyBinary, routeIdentity } from './doctor/env.js'
 import { applyDoctor, Doctor } from './doctor/index.js'
@@ -100,8 +100,7 @@ function killProcessTree(child) {
 
 /** Server name agy prefixes onto our MCP tools; anything else is one of agy's own tools. */
 const MCP_SERVER = 'dsh'
-function currentToolsPolicy() {
-  const cfg = toolsConfig()
+function currentToolsPolicy(cfg = toolsConfig()) {
   const allowedBuiltins = new Set(resolveAllowedBuiltins({ configured: cfg.allowedBuiltins }))
   const envMax = Number(process.env.DSH_AGY_TOOL_DESC_MAX)
   const descriptionMaxChars = (Number.isFinite(envMax) && envMax > 0)
@@ -111,17 +110,17 @@ function currentToolsPolicy() {
   const dedupeContext = process.env.DSH_AGY_DEDUPE_CONTEXT !== '0' && cfg.dedupeContext !== false
   return { allowedBuiltins, descriptionMaxChars, showNativeProgress, dedupeContext }
 }
-const INITIAL_TOOLS_POLICY = currentToolsPolicy()
-/** Whitelisted Antigravity built-in tools (single source of truth shared with `dsh-bridge.md`). */
-const ALLOWED_BUILTIN_TOOLS = INITIAL_TOOLS_POLICY.allowedBuiltins
-/** Maximum characters forwarded per MCP tool description (preserves full PTC `run_code` docs). */
-const TOOL_DESC_MAX = INITIAL_TOOLS_POLICY.descriptionMaxChars
-/** Emit live progress lines into the reasoning stream while whitelisted native tools run. */
-const SHOW_NATIVE_PROGRESS = INITIAL_TOOLS_POLICY.showNativeProgress
-/** Deduplicate identical/superseded `<system-reminder>` & runtime-context snapshots across turns/replays. */
-const DEDUPE_CONTEXT = INITIAL_TOOLS_POLICY.dedupeContext
-/** Corrective rules sent only when retrying an empty turn after a disallowed built-in tool call. */
-const TOOL_RULES = buildToolRules({ allowedTools: [...ALLOWED_BUILTIN_TOOLS] })
+// Capture configuration per activation. A retry after a bad local file
+// must pick up the corrected tool policy as well as the corrected routes.
+function launchOptions(config) {
+  const policy = currentToolsPolicy(config.tools)
+  const allowedTools = [...policy.allowedBuiltins]
+  return {
+    policy, clientName: config.clientName, screenshotDir: config.screenshotDir,
+    toolRules: buildToolRules({ allowedTools }),
+    systemPreamble: buildSystemPreamble({ allowedTools, screenshotDir: config.screenshotDir }),
+  }
+}
 function parsePositiveInt(value) {
   if (value === undefined || value === null || value === '') return undefined
   const n = Number(value)
@@ -308,20 +307,10 @@ const MIN_HISTORY_PROMPT_BYTES = Math.min(16_000, Math.max(1_000, Math.floor(REP
 const INBAND_SYSTEM_BUDGET_BYTES = Math.max(1_000, Math.min(120_000, REPLAY_BUDGET_BYTES - MIN_HISTORY_PROMPT_BYTES))
 /** How many past user messages may re-supply image blocks when replaying a transcript. */
 const MAX_TRANSCRIPT_IMAGES = 3
-/** ACP client identity sent in `initialize`. */
-const CLIENT_NAME = deployment.clientName
 /** Bridge agent name when a route does not set one. */
 const AGENT_NAME = 'dsh-bridge'
-/** Where MCP screenshot tools are expected to write (the mcp-playwright `cwd`). */
-const SCREENSHOT_DIR = deployment.screenshotDir
-/**
- * Fallback system preamble when `--agent dsh-bridge` is not active; when the
- * bridge agent is active, its `.md` body already supplies these exact rules.
- */
-const SYSTEM_PREAMBLE = buildSystemPreamble({
-  allowedTools: [...ALLOWED_BUILTIN_TOOLS],
-  screenshotDir: SCREENSHOT_DIR,
-})
+/** Standalone helpers do not have a running route. */
+const SCREENSHOT_DIR = screenshotDirectory()
 /** Debug hook: run a local stand-in instead of `ssh … agy acp`. Test only. */
 const ACP_COMMAND = process.env.DSH_AGY_ACP_COMMAND || ''
 /** Debug hook: skip the reverse tunnel when the MCP peer is local. Test only. */
@@ -602,7 +591,7 @@ function permissionOutcome(conversation, params) {
     conversation.sessionId != null && conversation.sessionId === params?.sessionId &&
     conversation.promptEnded !== conversation.generation && conversation.confirmedPrompt !== conversation.generation
   let choice
-  if (live && isAllowedBuiltinTool(tool, ALLOWED_BUILTIN_TOOLS)) choice = pick('allow_once') ?? pick('allow')
+  if (live && isAllowedBuiltinTool(tool, (conversation.policy ?? currentToolsPolicy()).allowedBuiltins)) choice = pick('allow_once') ?? pick('allow')
   if (!choice) {
     choice = pick('reject_once') ?? pick('reject')
     if (live && conversation.refusals.length < 64) conversation.refusals.push('permission denied')
@@ -728,8 +717,8 @@ class Link {
         route,
         acpCommand: ACP_COMMAND,
         proxyUrl,
-        allowedTools: [...ALLOWED_BUILTIN_TOOLS],
-        screenshotDir: SCREENSHOT_DIR,
+        allowedTools: [...this.runtime.launch.policy.allowedBuiltins],
+        screenshotDir: this.runtime.launch.screenshotDir,
       })
       this.launchKind = spec.launchKind
       this.agyBinary = spec.agyBinary
@@ -786,7 +775,7 @@ class Link {
     const init = await this.request('initialize', {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: CLIENT_NAME, version: '4.0.0' },
+      clientInfo: { name: this.runtime.launch.clientName, version: '4.0.0' },
     }, INIT_TIMEOUT_MS)
     const info = init?.agentInfo
     this.agentVersion = info?.version
@@ -1089,7 +1078,8 @@ function mcpRequestKey(id) {
 }
 
 class Conversation {
-  constructor(key, { ephemeral = false } = {}) {
+  constructor(key, { ephemeral = false, policy = currentToolsPolicy() } = {}) {
+    this.policy = policy
     this.key = key
     this.ephemeral = Boolean(ephemeral)
     this.reclaiming = false
@@ -1540,7 +1530,7 @@ class Conversation {
       if (typeof rawCallId === 'string' && rawCallId.length > 4096) return
       const callId = String(rawCallId ?? '').trim()
       const cached = callId ? this.toolCallMeta.get(callId) : undefined
-      const rawInfo = classifyToolUpdate(update, { mcpServer: MCP_SERVER, allowedTools: ALLOWED_BUILTIN_TOOLS })
+      const rawInfo = classifyToolUpdate(update, { mcpServer: MCP_SERVER, allowedTools: this.policy.allowedBuiltins })
       const hasExplicitToolName = Boolean(update?.toolName || update?.mcpToolName || update?.name || update?.mcpServerName)
       const info = (!hasExplicitToolName && cached)
         ? {
@@ -1568,7 +1558,7 @@ class Conversation {
       }
       if (!info.isMcp && !info.isAllowedBuiltin) {
         if (this.builtinCalls.length < 64) this.builtinCalls.push(`${progressText(info.displayName)}[${progressText(update.status,32) ?? '?'}]`)
-      } else if (SHOW_NATIVE_PROGRESS && !info.isMcp && info.isAllowedBuiltin) {
+      } else if (this.policy.showNativeProgress && !info.isMcp && info.isAllowedBuiltin) {
         const phase = nativeToolPhase(update.status, kind)
         if (phase) {
           const callKey = callId || `${info.canonicalName}:${mergedTitle ?? ''}`
@@ -2148,17 +2138,13 @@ function hashText(text) {
   return raw ? sha256Hex(raw).slice(0, 16) : ''
 }
 
-export function toolFingerprint(tools) {
+export function toolFingerprint(tools, maxChars = currentToolsPolicy().descriptionMaxChars) {
   const normalized = (tools ?? []).map((tool) => ({
     name: String(tool?.name ?? ''),
-    description: truncateToolDescription(tool?.description || tool?.name || '', TOOL_DESC_MAX),
+    description: truncateToolDescription(tool?.description || tool?.name || '', maxChars),
     parameters: sanitizeSchema(tool?.parameters ?? { type: 'object', properties: {} }),
   }))
   return hashText(JSON.stringify(normalized))
-}
-
-function fingerprint(tools) {
-  return toolFingerprint(tools)
 }
 
 export function isCompactionCheckpointMessage(message) {
@@ -2359,7 +2345,7 @@ async function attachmentImage(block, attachments, signal) {
   return { type: 'text', text: '[image unreadable]' }
 }
 
-async function blocksFromContent(content, attachments, { isLocal = true, signal } = {}) {
+async function blocksFromContent(content, attachments, { isLocal = true, signal, allowedTools } = {}) {
   const blocks = []
   for (const block of content ?? []) {
     if (block?.type === 'text' && block.text) blocks.push({ type: 'text', text: block.text })
@@ -2375,7 +2361,7 @@ async function blocksFromContent(content, attachments, { isLocal = true, signal 
       const mediaType = block.attachment?.mediaType ?? ''
       let hostPath
       try { hostPath = attachments?.fileHostPath?.(block.attachment) } catch { hostPath = undefined }
-      blocks.push({ type: 'text', text: formatAttachmentHint({ name, hostPath, mediaType, allowedTools: ALLOWED_BUILTIN_TOOLS, isLocal }) })
+      blocks.push({ type: 'text', text: formatAttachmentHint({ name, hostPath, mediaType, allowedTools, isLocal }) })
     }
   }
   return blocks
@@ -2457,7 +2443,7 @@ function planDelta(fresh, dedupe, lastSnapshots) {
   return { systems, requests, contexts: filtered.kept, snapshots: filtered.nextSnapshots, dropped: filtered.dropped }
 }
 
-function renderTranscriptText(messages, { dedupe, snapshotOut, maxBytes, preserveHead }) {
+function renderTranscriptText(messages, { dedupe, snapshotOut, maxBytes, preserveHead, screenshotDir }) {
   let source = messages
   if (dedupe) {
     const compacted = compactTranscriptMessages(messages, {
@@ -2480,7 +2466,7 @@ function renderTranscriptText(messages, { dedupe, snapshotOut, maxBytes, preserv
     const body = message.role === 'system' ? systemTextOf(message) : textOf(message).trim()
     // Old transcripts may still carry a base64 payload the agent pasted before
     // the guard existed; replaying it re-teaches the wrong behaviour.
-    if (message.role === 'tool') lines.push(`[tool ${toolCallIdOf(message)}]\n${sanitizeToolText(body)}`)
+    if (message.role === 'tool') lines.push(`[tool ${toolCallIdOf(message)}]\n${sanitizeToolText(body, screenshotDir)}`)
     else if (message.role === 'assistant') {
       const toolCalls = (Array.isArray(message.content) ? message.content : []).filter((b) => b?.type === 'tool-call')
       const callSummary = toolCalls.length > 0
@@ -2510,16 +2496,16 @@ function renderTranscriptText(messages, { dedupe, snapshotOut, maxBytes, preserv
 }
 
 async function renderTranscript(messages, attachments, {
-  dedupe = DEDUPE_CONTEXT, snapshotOut = null, maxBytes = REPLAY_BUDGET_BYTES, preserveHead = false,
-  isLocal = true, history = null, from = 0, signal,
+  dedupe = true, snapshotOut = null, maxBytes = REPLAY_BUDGET_BYTES, preserveHead = false,
+  isLocal = true, history = null, from = 0, signal, screenshotDir = SCREENSHOT_DIR, allowedTools,
 } = {}) {
-  const replay = history?.replay(from, dedupe, maxBytes, preserveHead, SCREENSHOT_DIR, MAX_TRANSCRIPT_IMAGES)
+  const replay = history?.replay(from, dedupe, maxBytes, preserveHead, screenshotDir, MAX_TRANSCRIPT_IMAGES)
   if (replay && dedupe) {
     snapshotOut?.clear()
     for (const [cat, digest] of replay.snapshots) snapshotOut?.set(cat, digest)
     if (replay.dropped > 0) diag('transcript.compact', { dropped: replay.dropped })
   }
-  const text = replay?.text ?? renderTranscriptText(messages, { dedupe, snapshotOut, maxBytes, preserveHead })
+  const text = replay?.text ?? renderTranscriptText(messages, { dedupe, snapshotOut, maxBytes, preserveHead, screenshotDir })
   const blocks = [{ type: 'text', text }]
   // Preserve file attachments from recent user turns carrying file blocks so injected reminders never push them out.
   const recentFileMessages = replay ? replay.files.map(i => messages[i]) : messages
@@ -2529,7 +2515,7 @@ async function renderTranscript(messages, attachments, {
   for (const message of recentFileMessages) {
     const files = (message.content ?? []).filter((block) => block?.type === 'file')
     if (files.length === 0) continue
-    fileExtras.push(...await blocksFromContent(files, attachments, { isLocal, signal }))
+    fileExtras.push(...await blocksFromContent(files, attachments, { isLocal, signal, allowedTools }))
   }
   const textExtras = fileExtras.filter((block) => block.type === 'text')
   if (textExtras.length > 0) blocks.push(...textExtras)
@@ -2541,7 +2527,7 @@ async function renderTranscript(messages, attachments, {
   for (const message of recentImageMessages) {
     const extra = (message.content ?? []).filter((block) => block?.type === 'image' && !block.offloaded)
     if (extra.length === 0) continue
-    images.push(...await blocksFromContent(extra, attachments, { isLocal, signal }))
+    images.push(...await blocksFromContent(extra, attachments, { isLocal, signal, allowedTools }))
   }
   const imageBlocks = images.filter((block) => block.type === 'image').slice(-MAX_TRANSCRIPT_IMAGES)
   if (imageBlocks.length > 0) blocks.push(...imageBlocks)
@@ -2603,16 +2589,16 @@ function littleProse(text) {
   return parts.join('').trim().length < 24
 }
 
-export function sanitizeToolText(text) {
+export function sanitizeToolText(text, screenshotDir = SCREENSHOT_DIR) {
   const value = String(text ?? '')
   if (value.length < 2000) return value
-  if (native && value.isWellFormed()) return native.acpSanitizeToolText(value, SCREENSHOT_DIR) ?? value
+  if (native && value.isWellFormed()) return native.acpSanitizeToolText(value, screenshotDir) ?? value
   const uri = DATA_URI.test(value)
   const notice = (size) => [
     `[binary payload withheld: ${size} characters of base64 image data were removed, because a reply cannot display them]`,
     'To show an image, write it to a file and reference that absolute path:',
-    `  await page.screenshot({ path: '${SCREENSHOT_DIR}/page.png' })`,
-    `then put ![what the image shows](${SCREENSHOT_DIR}/page.png) in the reply.`,
+    `  await page.screenshot({ path: '${screenshotDir}/page.png' })`,
+    `then put ![what the image shows](${screenshotDir}/page.png) in the reply.`,
   ].join('\n')
   const input = uri ? value.replace(DATA_URI_GLOBAL, m => notice(m.length)) : value
   let first = 0, cursor = 0, start = 0
@@ -2635,17 +2621,17 @@ export function sanitizeToolText(text) {
   return littleProse(stripped) ? notice(uri ? value.length : first) : stripped
 }
 
-async function mcpContentOf(message, attachments, signal, isLocal = true) {
+async function mcpContentOf(message, attachments, signal, isLocal, launch) {
   const content = []
   for (const block of message.content ?? []) {
     if (block?.type === 'text') {
-      content.push({ type: 'text', text: sanitizeToolText(block.text ?? '') })
+      content.push({ type: 'text', text: sanitizeToolText(block.text ?? '', launch.screenshotDir) })
     } else if (block?.type === 'image' && !block.offloaded && attachments?.readImage) {
       content.push(await attachmentImage(block, attachments, signal))
     } else if (block?.type === 'image') {
       content.push({ type: 'text', text: '[image omitted]' })
     } else if (block?.type === 'file') {
-      content.push(...await blocksFromContent([block], attachments, { isLocal, signal }))
+      content.push(...await blocksFromContent([block], attachments, { isLocal, signal, allowedTools: launch.policy.allowedBuiltins }))
     }
   }
   if (content.length === 0) content.push({ type: 'text', text: textOf(message) || '(empty tool result)' })
@@ -2760,13 +2746,15 @@ export function detectSoftErrorText(text) {
 }
 
 class Runtime {
-  constructor(ctx, route) {
+  constructor(ctx, route, launch = launchOptions(deploymentConfig())) {
+    this.launch = launch
     this.ctx = ctx
     this.route = route
     this.events = new BridgeLog()
     this.conversations = new Map()
     this.tenants = new Map()
     this.locks = new Map()
+    this.preparing = 0
     this.server = undefined
     this.port = undefined
     /** The port the remote host dials; see TUNNEL_PORTS for why it can move. */
@@ -3295,7 +3283,7 @@ class Runtime {
       const md = buildBridgeAgentMarkdown({
         agentName: this.agent,
         allowedTools: [...currentToolsPolicy().allowedBuiltins],
-        screenshotDir: SCREENSHOT_DIR,
+        screenshotDir: this.launch.screenshotDir,
       })
       const encode = (text) => Buffer.from(text, 'utf8').toString('base64')
       // Every path uses double quotes so the REMOTE shell expands $HOME; single
@@ -3841,7 +3829,7 @@ class Runtime {
           replies.push({ jsonrpc: '2.0', id: message.id, result: advertised })
           continue
         }
-        const currentKey = fingerprint(conversation.tools)
+        const currentKey = toolFingerprint(conversation.tools, this.launch.policy.descriptionMaxChars)
         if (conversation.mcpToolsSyncedKey && conversation.mcpToolsSyncedKey !== currentKey) {
           conversation.mcpToolsRefreshes += 1
           log(this.ctx, `hot-reloaded ${conversation.tools.length} MCP tools for ${conversation.key}`)
@@ -3958,7 +3946,7 @@ class Runtime {
     // stream and immediately re-fetches `tools/list`, hot-reloading newly added tools
     // or updated schemas into first-class declarations without rebuilding the session.
     if (conversation) {
-      const latestKey = conversation.toolKey || fingerprint(conversation.tools)
+      const latestKey = conversation.toolKey || toolFingerprint(conversation.tools, this.launch.policy.descriptionMaxChars)
       if (
         conversation.mcpToolsSyncedKey &&
         latestKey &&
@@ -4035,7 +4023,7 @@ class Runtime {
         throw new Error(`too many concurrent auxiliary Antigravity sessions (${ephemeralCount}); retry shortly`)
       }
     }
-    conversation = new Conversation(key, { ephemeral })
+    conversation = new Conversation(key, { ephemeral, policy: this.launch.policy })
     conversation.link = this.link
     conversation.route = this.route
     conversation.onConfigOptions = (configOptions) => {
@@ -4077,7 +4065,7 @@ class Runtime {
    */
   async ensureSession(conversation, tools, { messages = [], history = null, forceNew = false, system = '' } = {}) {
     await this.prepareRemoteHome()
-    const toolKey = fingerprint(tools)
+    const toolKey = toolFingerprint(tools, this.launch.policy.descriptionMaxChars)
     if (conversation.link?.draining) await conversation.link.draining
     // The front was replaced since this session was bound: the ACP session still
     // exists agent-side, so drop the stale id and let session/resume re-attach
@@ -4344,11 +4332,11 @@ class Runtime {
   /**
    * `_meta` carries the per-session system prompt DSH supplied. When `--agent dsh-bridge`
    * is active, its `.md` body already supplies the static harness rules, so an empty
-   * `system` returns `""` instead of duplicating `SYSTEM_PREAMBLE`.
+   * `system` returns `""` instead of duplicating the bridge preamble.
    */
   #systemPrompt(system = '', { hasBridgeAgent = false } = {}) {
     if (system && system.length > 0) return system
-    return hasBridgeAgent ? '' : SYSTEM_PREAMBLE
+    return hasBridgeAgent ? '' : this.launch.systemPreamble
   }
 
   async configure(conversation, modelId, effort, signal = undefined) {
@@ -4970,7 +4958,7 @@ class Runtime {
       })
     }
 
-    if (continued && options.tools !== undefined) conversation.toolKey = fingerprint(tools)
+    if (continued && options.tools !== undefined) conversation.toolKey = toolFingerprint(tools, this.launch.policy.descriptionMaxChars)
     if (!continued || options.tools !== undefined) {
       conversation.tools = tools ?? []
       const names = conversation.tools.map(tool => tool.name)
@@ -4985,7 +4973,7 @@ class Runtime {
     const attachments = this.#getAttachments()
     if (continued) {
       const results = await Promise.all(continued.map(message =>
-        mcpContentOf(message, attachments, options.signal, this.isLocal)))
+        mcpContentOf(message, attachments, options.signal, this.isLocal, this.launch)))
       checkDispatch()
       const extra = []
       let hasImages = false
@@ -5025,11 +5013,11 @@ class Runtime {
         if (requests.length > 0) {
           // Context first, request last: a prompt that ENDED with the skill catalogue
           // or the turn timestamp was answered as "已收到技能目录与运行环境更新…".
-          for (const message of [...contexts, ...requests]) blocks.push(...await blocksFromContent(message.content, attachments, { isLocal: this.isLocal, signal: options.signal }))
+          for (const message of [...contexts, ...requests]) blocks.push(...await blocksFromContent(message.content, attachments, { isLocal: this.isLocal, signal: options.signal, allowedTools: livePolicy.allowedBuiltins }))
         } else {
           // No request in this turn (queued steering, a bare envelope): forward the
           // context and say what to do, instead of asking the agent to answer it.
-          for (const message of contexts) blocks.push(...await blocksFromContent(message.content, attachments, { isLocal: this.isLocal, signal: options.signal }))
+          for (const message of contexts) blocks.push(...await blocksFromContent(message.content, attachments, { isLocal: this.isLocal, signal: options.signal, allowedTools: livePolicy.allowedBuiltins }))
           blocks.push({ type: 'text', text: EMPTY_INPUT_CONTINUATION })
         }
         prompt = blocks
@@ -5046,6 +5034,7 @@ class Runtime {
         prompt = await renderTranscript(restMessages, attachments, {
           history, from: leadingCount, signal: options.signal,
           dedupe: livePolicy.dedupeContext,
+          allowedTools: livePolicy.allowedBuiltins, screenshotDir: this.launch.screenshotDir,
           snapshotOut: pendingSnapshots,
           maxBytes: historyBudget,
           preserveHead: isCompaction,
@@ -5220,7 +5209,7 @@ class Runtime {
             : isAuxiliary
               ? 'Your previous response produced no visible text. Output ONLY the requested plain-text response directly, without calling any tools.'
               : tried.length > 0
-                ? `${TOOL_RULES}\n\n你刚才调用了被禁用的内置工具，那一轮没有任何回答。请改用上面的工具重做这一步；不需要工具就直接用文字回答。`
+                ? `${this.launch.toolRules}\n\n你刚才调用了被禁用的内置工具，那一轮没有任何回答。请改用上面的工具重做这一步；不需要工具就直接用文字回答。`
                 : '上一轮未返回可见内容。请直接给出回答，或调用所需工具继续完成当前任务。'
           await conversation.drainQuiet(options.signal)
           promptAgain([{ type: 'text', text: nudge }])
@@ -5329,15 +5318,23 @@ function createAdapter(runtime) {
       }
     },
     async prepareCall(provider, model, signal) {
-      const info = await this.resolveModel(provider, model, signal)
-      return { model: info, stream: (options) => runtime.stream({ ...options, model: options.model || model }) }
+      if (signal?.aborted) throw abortError()
+      runtime.preparing++
+      try {
+        const info = await raceAbort(this.resolveModel(provider, model, signal), signal)
+        return { model: info, stream: (options) => runtime.stream({ ...options, model: options.model || model }) }
+      } finally {
+        runtime.preparing--
+      }
     },
     stream(options) { return runtime.stream(options) },
   }
 }
 
 export function apply(ctx, options) {
-  const configured = routes()
+  const config = deploymentConfig()
+  const configured = config.routes
+  const launch = launchOptions(config)
   if (configured.some(route => route.provider === 'chatgpt-yulia')) {
     throw Object.assign(new Error('Antigravity 线路不能占用 ChatGPT 的 provider'), { code: 'PROVIDER_COLLISION' })
   }
@@ -5357,7 +5354,7 @@ export function apply(ctx, options) {
   })
   applyDoctor(ctx, doctor)
   for (const route of configured) {
-    const runtime = new Runtime(ctx, route)
+    const runtime = new Runtime(ctx, route, launch)
     runtime.doctor = doctor
     runtime.proxyManager = proxyManager
     runtimes.push(runtime)
@@ -5382,7 +5379,7 @@ export function apply(ctx, options) {
         log(ctx, `registered provider ${route.provider} (${route.providerName})`)
       }
       options?.onReady?.(configured.map(route => route.provider), () =>
-        runtimes.some(rt => rt.locks.size > 0 || [...rt.conversations.values()].some(c => c.busy)))
+        runtimes.some(rt => rt.preparing > 0 || rt.locks.size > 0 || [...rt.conversations.values()].some(c => c.busy)))
       return dispose
     } catch (error) {
       // Keep the original registration error even if a host cleanup also fails.

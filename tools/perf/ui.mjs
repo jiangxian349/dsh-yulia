@@ -68,25 +68,46 @@ try {
    return {status:response.status,body:await response.json()}
   })
   await page.evaluate(()=>{
-   const providers={
+   window.statusReads={g:0,a:0}
+   window.alias='antigravity'
+   const providers=window.providers={
     gpt:{enabled:true,active:true,names:['chatgpt-yulia']},
     acp:{enabled:true,active:true,names:['antigravity']},
    }
    window.fetch=async(url,opts)=>{
     if (url==='/api/dsh-yulia/providers') {
      const {action,provider,enabled}=JSON.parse(opts.body)
-     if(action==='set')providers[provider].enabled=providers[provider].active=enabled
+     if(action==='set'){
+      providers[provider].enabled=providers[provider].active=enabled
+      providers[provider].names=enabled?[provider==='gpt'?'chatgpt-yulia':window.alias]:[]
+     }
      return Response.json({ok:true,providers})
     }
     if(url==='/api/agy-doctor/providers')return Response.json({ok:true,providers:['antigravity']})
     const k=url.startsWith('/api/agy-')?'a':'g'
     if(url.endsWith('/models/visibility')){
      const {status,body}=await backend(k,url,opts.body)
+     if(window.hold&&JSON.parse(opts.body).action==='set'){
+      window.hold=false
+      await new Promise(resolve=>window.release=resolve)
+     }
      return Response.json(body,{status})
     }
     const old=await fixtures[k].mock(url,opts)
     const body=await old.json()
     if(body.modelVisibility)body.modelVisibility=await backend(k,url)
+    if(url==='/api/dsh-gpt-yulia/status'){
+     ++statusReads.g
+     if(window.newAccount){body.planType='plus';body.windows[0].remaining=12}
+    }
+    if(url==='/api/agy-subscription/status'){
+     ++statusReads.a
+     body.accounts[0].provider=window.alias
+     if(window.newAccount){
+      body.accounts[0].gemini.fiveHour.remaining=.12
+      body.accounts[0].groups[0].windows[0].remaining=.12
+     }
+    }
     return Response.json(body,{status:old.status})
    }
    window.defs=[]
@@ -140,6 +161,15 @@ try {
   assert.deepEqual(details.sort(),['dsh-yulia-settings','dsh-yulia-quota'].sort())
   await page.evaluate(()=>window.show('dsh-yulia-settings'))
   const tab=(k)=>page.getByRole('tab',{name:k==='g'?'ChatGPT':'Antigravity',exact:true})
+  // No saved preference. A second click must target the same service.
+  const toggle=page.getByRole('switch')
+  await page.waitForFunction(()=>document.querySelector('main').textContent.includes('73%'))
+  await toggle.click()
+  await page.getByText(/ChatGPT 已停用/).waitFor()
+  assert.equal(await tab('g').getAttribute('aria-selected'),'true')
+  await toggle.click()
+  await page.waitForFunction(()=>document.querySelector('main').textContent.includes('73%'))
+  assert.ok(await page.evaluate(()=>providers.gpt.active&&providers.acp.active))
   async function open(k){
    await tab(k).click()
    await page.waitForFunction(()=>document.querySelector('main').textContent.includes('73%'))
@@ -159,15 +189,30 @@ try {
    const box=await open(k)
    if(!saved[k]){
     assert.equal(await box.first().isChecked(),true)
+    // Hold the first successful response while the second edit is queued.
+    await page.evaluate(()=>{window.hold=true;window.release=null})
     await box.first().click()
-    await page.waitForFunction(()=>!document.querySelector('[data-collapsible=models]').textContent.includes('正在保存'))
-    assert.equal(saved[k][providers[k]].length,ids[k].length-1)
+    await box.nth(1).click()
+    await page.waitForFunction(()=>!!window.release)
+    assert.equal(await toggle.isDisabled(),true)
+    await toggle.evaluate(button=>button.click())
+    await tab(k==='g'?'a':'g').click()
+    assert.equal(await toggle.isEnabled(),true)
+    await tab(k).click()
+    assert.equal(await toggle.isDisabled(),true)
+    await page.evaluate(()=>window.release())
+    await page.waitForFunction(()=>!document.querySelector('[role=switch]').disabled)
+    assert.equal(saved[k][providers[k]].length,ids[k].length-2)
+    await toggle.click()
+    await page.getByText(/配置和模型偏好已保留/).waitFor()
+    await toggle.click()
+    await open(k)
    }
    assert.equal(await box.first().isChecked(),false)
-   assert.equal(await box.nth(1).isChecked(),true)
+   assert.equal(await box.nth(1).isChecked(),false)
+   assert.equal(await box.nth(2).isChecked(),true)
   }
-  assert.deepEqual(events,['chatgpt-yulia','antigravity'])
-  const toggle=page.getByRole('switch')
+  assert.deepEqual(events,['chatgpt-yulia','chatgpt-yulia','antigravity','antigravity'])
   await toggle.click()
   await page.getByText(/Antigravity 已停用/).waitFor()
   await tab('a').press('ArrowLeft')
@@ -184,6 +229,26 @@ try {
   await page.waitForFunction(()=>!document.querySelector('main').textContent.trim())
   await page.evaluate(()=>window.pick('antigravity'))
   await waitBadge()
+  // Simulate account changes while off, then a second activation under
+  // another custom ACP alias. No explicit refresh is permitted here.
+  await page.evaluate(()=>{window.show('dsh-yulia-settings');window.newAccount=true})
+  for(const k of ['g','a','a']){
+   await tab(k).click()
+   const prior=await page.evaluate(k=>window.statusReads[k],k)
+   await toggle.click()
+   await page.getByText(/配置和模型偏好已保留/).waitFor()
+   if(k==='a')await page.evaluate(()=>{window.alias=window.alias==='antigravity'?'custom-one':'custom-two'})
+   await toggle.click()
+   await page.waitForFunction(()=>document.querySelector('main').textContent.includes('12%'))
+   assert.equal(await page.evaluate(k=>window.statusReads[k],k),prior+1)
+   if(k==='a'){
+    await page.evaluate(()=>{window.pick(window.alias);window.badge()})
+    await page.waitForFunction(()=>document.querySelector('main').textContent.includes('12%'))
+    assert.equal(await page.evaluate(()=>window.statusReads.a),prior+1)
+    await page.evaluate(()=>window.show('dsh-yulia-settings'))
+   }
+  }
+  console.log('PASS',width,'px: stable default switch, both queued saves, fresh accounts, renamed ACP badge')
   assert.deepEqual(await page.evaluate(async()=>{const left=window.shutdown();await window.loader.dispose();return left}),{styles:1,subscriptions:0})
   assert.deepEqual(errors,[])
   console.log('PASS',version,width,'px: one settings slot and one badge, keyboard tabs, independent model selections, activation, badge routing and cleanup')

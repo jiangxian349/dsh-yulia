@@ -13,14 +13,35 @@ process.env.DSH_AGY_WARMUP = '0'
 // Keep the public provider API unchanged. This probe never calls start().
 const file = new URL('../index.js', import.meta.url)
 const code = readFileSync(file, 'utf8').replace(/from '(\.{1,2}\/[^']+)'/g,
-  (_, name) => "from '" + new URL(name, file).href + "'") + '\nexport { Runtime, continuationResults, permissionOutcome }\n'
-const { Runtime, continuationResults, permissionOutcome } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+  (_, name) => "from '" + new URL(name, file).href + "'") + '\nexport { Runtime, createAdapter, continuationResults, permissionOutcome }\n'
+const { Runtime, createAdapter, continuationResults, permissionOutcome } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
 test.after(() => rmSync(tmp, { recursive: true, force: true }))
 const runtime = () => {
   const rt = new Runtime({ logger: { info() {} } }, { id: 'test', provider: 'fake', staticModels: true })
   Object.defineProperty(rt, 'store', { value: new Map() })
   return rt
 }
+
+test('ACP prepare counters release on cancellation and lookup failure', async t => {
+  const rt = runtime()
+  t.after(() => rt.stop())
+  const adapter = createAdapter(rt)
+  const pending = []
+  adapter.resolveModel = () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
+  const ctl = new AbortController()
+  const first = adapter.prepareCall('fake', 'one', ctl.signal)
+  const second = adapter.prepareCall('fake', 'two')
+  assert.equal(rt.preparing, 2)
+  ctl.abort()
+  await assert.rejects(first, { code: 'ABORTED' })
+  assert.equal(rt.preparing, 1)
+  pending[0].reject(Error('late response'))
+  pending[1].reject(Error('lookup failed'))
+  await assert.rejects(second, /lookup failed/)
+  await assert.rejects(adapter.prepareCall('fake', 'third', ctl.signal), { code: 'ABORTED' })
+  assert.equal(pending.length, 2)
+  assert.equal(rt.preparing, 0)
+})
 
 test('permissions only apply to the live prompt and a recognized, single-use option', () => {
   const c = { sessionId: 's', activeTurn: 4, generation: 7, refusals: [] }

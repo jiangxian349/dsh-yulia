@@ -28,7 +28,10 @@ async function fixture(t, initial, options = {}) {
     loads.push(name)
     await options.before?.(name)
     return { apply(scope, { onReady }) {
-      if (options.delayed === name) return
+      if (options.delayed === name) {
+        options.ready = () => onReady([name + '-late'], () => busy[name])
+        return
+      }
       assert.equal(live.has(name), false)
       live.add(name)
       scope.effect(() => () => live.delete(name))
@@ -189,4 +192,34 @@ test('missing host dependencies cannot accidentally enable a disabled service', 
   await f.set('acp', true, 409)
   assert.equal(f.children.size, 1)
   assert.equal((await f.read()).providers.acp.enabled, false)
+})
+
+test('late dependencies remain pending on retry and publish the final active provider once', async t => {
+  const options = { delayed: 'acp' }
+  const f = await fixture(t, undefined, options)
+  const initial = (await f.read()).providers
+  assert.ok(initial.acp.enabled && initial.acp.waiting && !initial.acp.active && !initial.acp.error)
+  const retired = options.ready
+  const retry = await f.set('acp', true, 409)
+  assert.ok(retry.providers.acp.waiting)
+  retired()
+  assert.equal((await f.read()).providers.acp.active, false)
+  assert.equal(f.children.size, 2)
+  assert.deepEqual(f.events, [])
+  options.ready()
+  const after = (await f.read()).providers
+  assert.ok(after.acp.active && !after.acp.waiting && !!after.acp.instance)
+  assert.deepEqual(after.gpt, initial.gpt)
+  assert.deepEqual(f.events, [['llm/models-updated', 'acp-late']])
+  assert.equal(existsSync(f.file), false)
+})
+
+test('each successful reactivation receives a new instance id without invalidating the peer', async t => {
+  const f = await fixture(t)
+  const first = (await f.read()).providers
+  assert.equal((await f.set('gpt', true)).providers.gpt.instance, first.gpt.instance)
+  assert.equal((await f.set('gpt', false)).providers.gpt.instance, null)
+  const second = (await f.set('gpt', true)).providers
+  assert.notEqual(second.gpt.instance, first.gpt.instance)
+  assert.equal(second.acp.instance, first.acp.instance)
 })

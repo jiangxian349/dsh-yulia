@@ -75,6 +75,7 @@ export class Runtime {
   threads = new Map()
   locks = new Set()
   creating = 0
+  preparing = 0
   waiting = new Set()
   accountEpoch = 0
   identity = new AbortController()
@@ -1067,9 +1068,15 @@ export function createAdapter(runtime) {
       return (await resolve(provider, model, signal, true)).info
     },
     async prepareCall(provider, model, signal) {
-      const { info, window } = await resolve(provider, model, signal)
-      runtime.lastModel = model
-      return { model: info, stream: options => runtime.stream({ ...options, model }, window) }
+      // Cold discovery is part of sending. Picker reads do not block shutdown.
+      runtime.preparing++
+      try {
+        const { info, window } = await resolve(provider, model, signal)
+        runtime.lastModel = model
+        return { model: info, stream: options => runtime.stream({ ...options, model }, window) }
+      } finally {
+        runtime.preparing--
+      }
     },
     stream(options) { return runtime.stream(options) },
   }
@@ -1122,7 +1129,7 @@ export function apply(ctx, options) {
     try {
       cleanups.push(ctx.llm.registerAdapter([PROVIDER], createAdapter(runtime)))
       registerSettings(runtime, route => cleanups.push(ctx.connection?.fetch?.register(route)))
-      options?.onReady?.([PROVIDER], () => runtime.locks.size > 0 || runtime.creating > 0 ||
+      options?.onReady?.([PROVIDER], () => runtime.preparing > 0 || runtime.locks.size > 0 || runtime.creating > 0 ||
         [...runtime.sessions.values()].some(session => session.calls.size > 0))
       return dispose
     } catch (error) {

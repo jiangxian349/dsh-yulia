@@ -244,8 +244,7 @@ function routeFrom(raw, index) {
   }
 }
 
-function configuredRoutes() {
-  const local = loadRequiredConfig(localFilePath())
+function configuredRoutes(local = loadRequiredConfig(localFilePath())) {
   if (Array.isArray(local.routes) && local.routes.length > 0) {
     return local.routes.map((entry, index) => routeFrom(entry, index))
   }
@@ -275,8 +274,8 @@ function configuredRoutes() {
 }
 
 /** Routes that should actually start. */
-export function routes() {
-  const all = configuredRoutes()
+export function routes(local) {
+  const all = configuredRoutes(local)
   for (const key of ['id', 'provider']) {
     const names = new Set()
     for (const route of all) {
@@ -520,20 +519,23 @@ export function saveDoctorConfig(patch) {
   return normalized
 }
 
-const initialLocal = readLocalConfig()
-const first = configuredRoutes()[0]
-
-export const deployment = {
-  sshHost: first.sshHost,
-  sshKey: first.sshKey,
-  mcpPort: first.mcpPort,
-  quotaUrl: first.quotaUrl,
-  quotaCredential: first.quotaCredential,
-  clientName: pick('DSH_AGY_CLIENT_NAME', initialLocal.clientName, 'dsh'),
-  screenshotDir: pick('DSH_AGY_SCREENSHOT_DIR', initialLocal.screenshotDir, join(homedir(), '.dsh', 'cache', 'screenshots')).replaceAll('\\', '/'),
+export function screenshotDirectory(value) {
+  return pick('DSH_AGY_SCREENSHOT_DIR', value, join(homedir(), '.dsh', 'cache', 'screenshots')).replaceAll('\\', '/')
 }
 
-export function requireSsh(route = first) {
+// ESM remembers failed evaluations. Validate the local file on each
+// activation, never while importing the plugin.
+export function deploymentConfig() {
+  const local = loadRequiredConfig(localFilePath())
+  return {
+    routes: routes(local),
+    tools: normalizeToolsConfig(local.tools),
+    clientName: pick('DSH_AGY_CLIENT_NAME', local.clientName, 'dsh'),
+    screenshotDir: screenshotDirectory(local.screenshotDir),
+  }
+}
+
+export function requireSsh(route = configuredRoutes()[0]) {
   if (route.mode === 'ssh' && process.env.DSH_AGY_ACP_COMMAND?.trim()) {
     throw Object.assign(new Error('SSH 线路与本机 DSH_AGY_ACP_COMMAND 冲突，请移除本机命令覆盖或改用本地线路'), { configuration: true })
   }

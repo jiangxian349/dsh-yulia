@@ -1,4 +1,4 @@
-export function createAcp(require) {
+export function createAcp(require, { restoreCache = true, instance } = {}) {
   const React = require('react')
   const h = React.createElement
 
@@ -162,6 +162,7 @@ export function createAcp(require) {
       const raw = window.localStorage.getItem(CACHE_KEY)
       if (!raw) return null
       const parsed = JSON.parse(raw)
+      if (instance && parsed?.instance !== instance) return null
       return typeof parsed?.data?.routeScope === 'string' && parsed.data.routeScope &&
         Number.isFinite(parsed.at) && hasValidQuota(parsed.data) ? parsed : null
     } catch {
@@ -171,7 +172,7 @@ export function createAcp(require) {
 
   // A provider name can be reused by a different SSH destination. Keep the
   // browser cache off screen until the local backend confirms its identity.
-  let restored = readCache()
+  let restored = restoreCache ? readCache() : null
   let snapshot = null
   let lastGoodSnapshot = null
   let lastError = null
@@ -334,7 +335,7 @@ export function createAcp(require) {
     if (hasValidQuota(next?.data)) {
       lastGoodSnapshot = next
       if (next.data.routeScope) {
-        try { window.localStorage.setItem(CACHE_KEY, JSON.stringify(next)) } catch {}
+        try { window.localStorage.setItem(CACHE_KEY, JSON.stringify({ ...next, instance })) } catch {}
       }
     }
     notify()
@@ -2722,13 +2723,13 @@ white-space: pre-line; line-height: 1.55
     }
   }
 
-  function useProvider(provider) {
+  function useProvider(provider, confirmed) {
     const [, bump] = React.useReducer(n => n + 1, 0)
     const known = provider && (provider === 'antigravity' || provider.startsWith('antigravity-')
       || providers?.has(provider) || accountsOf(snapshot?.data).some(a => a.provider === provider)
       || accountsOf(lastGoodSnapshot?.data).some(a => a.provider === provider))
     React.useEffect(() => {
-      if (!provider || known || provider === 'chatgpt-yulia' || provider === 'deepseek') return
+      if (confirmed !== undefined || !provider || known || provider === 'chatgpt-yulia' || provider === 'deepseek') return
       if (providers) {
         if (providers.has(provider)) bump()
         return
@@ -2739,8 +2740,10 @@ white-space: pre-line; line-height: 1.55
         aliasListeners.delete(bump)
         if (!aliasListeners.size) stopProviderRead()
       }
-    }, [provider, known])
-    return Boolean(known)
+    }, [provider, known, confirmed])
+    // The merged settings manager has already matched the live registry.
+    // Standalone clients can still discover aliases via the doctor route.
+    return confirmed === undefined ? Boolean(known) : confirmed === provider
   }
 
   function selectionKey(directory) {
@@ -2748,12 +2751,12 @@ white-space: pre-line; line-height: 1.55
     return (current?.provider ?? '') + '\u0000' + (current?.model ?? current?.id ?? '')
   }
 
-  function Badge({ directory }) {
+  function Badge({ directory, confirmed }) {
     const subscribe = React.useCallback(fn => directory.subscribe(fn), [directory])
     const read = () => selectionKey(directory)
     const selection = React.useSyncExternalStore(subscribe, read, read)
     const [provider, currentModel] = selection.split('\u0000')
-    const enabled = useProvider(provider)
+    const enabled = useProvider(provider, confirmed)
     useMinuteTick(enabled)
     const { state, lastGood, error, manualRefreshing } = useSubscription(enabled, provider)
     const [feedback, setFeedback] = React.useState('idle')
@@ -2882,35 +2885,27 @@ white-space: pre-line; line-height: 1.55
   }
 
   return {
-    Panel, Badge,
+    Panel, Badge, subscribeModels,
+    saving: () => modelState.pending.some(edit => edit.action !== 'read'),
     setup(ctx) {
-      disposed = false
-      modelStopped = false
       try { modelDirectoriesForPanel = ctx.get?.('modelDirectories') } catch {}
-      if (typeof ctx.effect === 'function') {
-        ctx.effect(() => {
-          const remove = installStyles()
-          return () => {
-            disposed = true
-            stopModels()
-            remove()
-            stopPolling()
-            for (const cancel of requests) cancel()
-            listeners.clear()
-            minuteListeners.clear()
-            if (minuteTimer) window.clearInterval(minuteTimer)
-            minuteTimer = null
-            aliasListeners.clear()
-            stopProviderRead()
-            providers = undefined
-            snapshot = lastGoodSnapshot = null
-            restored = readCache()
-            lastError = null
-            everAttempted = false
-            modelDirectoriesForPanel = undefined
-          }
-        })
-      } else installStyles()
+      const remove = installStyles()
+      return () => {
+        disposed = true
+        stopModels()
+        remove()
+        stopPolling()
+        for (const cancel of requests) cancel()
+        listeners.clear()
+        minuteListeners.clear()
+        if (minuteTimer) window.clearInterval(minuteTimer)
+        minuteTimer = null
+        aliasListeners.clear()
+        stopProviderRead()
+        providers = undefined
+        snapshot = lastGoodSnapshot = restored = null
+        modelDirectoriesForPanel = undefined
+      }
     },
   }
 }
