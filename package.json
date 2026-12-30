@@ -2,6 +2,14 @@
   "name": "dsh-yulia",
   "version": "1.0.1",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jiangxian349/dsh-yulia.git"
+  },
+  "homepage": "https://github.com/jiangxian349/dsh-yulia#readme",
+  "bugs": {
+    "url": "https://github.com/jiangxian349/dsh-yulia/issues"
+  },
   "type": "module",
   "description": "ChatGPT via Codex and Antigravity ACP in one DeepSeek Harness plugin.",
   "engines": {

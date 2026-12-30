@@ -2,6 +2,12 @@
 
 一个 DeepSeek Harness 桌面插件，提供 ChatGPT 和 Antigravity 两个可独立启停的服务。模型调用分别由本机 Codex 和 Antigravity ACP 承接。只需安装一个 `dsh-yulia`，无需同时安装旧版插件。
 
+## 下载安装
+
+在 [GitHub Releases](https://github.com/jiangxian349/dsh-yulia/releases/latest) 的 **Assets** 中下载 `dsh-yulia-版本号.tgz`。Windows x64 安装包内含 Rust 内核，另有同名 `.sha256` 校验文件。GitHub 自动生成的 Source code 压缩包仅包含源码。
+
+在 PowerShell 中可用 `Get-FileHash .\dsh-yulia-1.0.1.tgz -Algorithm SHA256` 计算摘要，与校验文件中的第一项核对。
+
 ## 使用
 
 1. 从两个独立插件迁移时，先等进行中的对话、工具和诊断结束。停用 `dsh-gpt-yulia` 与 `dsh-acp-yulia`，避免重复注册模型和接口。
@@ -40,6 +46,13 @@
 - Windows 环境下，`pwsh -File tools/perf/host.ps1 -Engine auto -Repeat 2` 从桌面应用读取宿主库，使用隔离目录与模拟模型进程测试。可用 `-Package` 指定解包目录、`-Asar` 指定 app.asar。
 - 前端离线测试先运行 `npm ci --prefix tools/perf` 并设置 `DSH_ASAR`、`TEST_CHROMIUM` 为本机应用包和测试浏览器的绝对路径，再执行 `npm run test:ui`。用模拟数据检查标签、模型筛选、窄屏布局、键盘导航和额度位置。
 
-## 来源与许可
+## 上游项目
 
-基于 `dsh-gpt-yulia` 的 `c651ec8` 和 `dsh-acp-yulia` 的 `173c630` 合并。遵循 MIT 许可，见 [LICENSE](LICENSE)。原生构建的第三方许可随内核分发。
+Yulia 订阅由以下两个插件合并而来。
+
+- [jiangxian349/dsh-gpt-yulia](https://github.com/jiangxian349/dsh-gpt-yulia) 提供 ChatGPT 与本机 Codex 的接入。
+- [jiangxian349/dsh-acp-yulia](https://github.com/jiangxian349/dsh-acp-yulia) 提供 Antigravity ACP 的接入。
+
+## 许可
+
+遵循 MIT 许可，见 [LICENSE](LICENSE)。原生构建的第三方许可随内核分发。
