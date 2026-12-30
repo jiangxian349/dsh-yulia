@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" role="img" aria-label="Yulia">
+  <defs><linearGradient id="dsh-yulia-grad" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#1ba888"/><stop offset="1" stop-color="#425ec4"/></linearGradient></defs>
+  <rect width="36" height="36" rx="10" fill="url(#dsh-yulia-grad)"/>
+  <path d="m10 9 8 10 8-10m-8 10v8" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

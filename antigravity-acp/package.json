@@ -1,0 +1,13 @@
+{
+  "name": "@dsh-yulia/acp",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.12.0"
+  },
+  "scripts": {
+    "test": "node --test test/diagnostics.test.mjs test/model-visibility.test.mjs test/ssh-runtime.test.mjs && node test/adapter.test.mjs && node test/capacity.test.mjs && node test/recovery.test.mjs && node test/model-switch.test.mjs && node test/turn-fence.test.mjs && node test/turn-fence.test.mjs --no-message-ids && node test/features.test.mjs && node test/file-attachment.test.mjs && node test/context-window.test.mjs && node test/front-stale.test.mjs && node test/session-lost-wording.test.mjs && node test/session-lost.test.mjs && node test/session-lost-budget.test.mjs && node test/prompt-shape.test.mjs && node test/doctor.test.mjs && node test/tool-injection.test.mjs && node test/native-progress-and-hot-reload.test.mjs && node test/client-badge.test.mjs && node test/dynamic-models.test.mjs && node test/system-prompt.test.mjs && node test/usage-and-compaction.test.mjs && node test/quota-acp.test.mjs && node test/errors-and-settings-ui.test.mjs && node test/auto-repair-stall.test.mjs && node test/ux-experience.test.mjs && node --test test/proxy-gateway.test.mjs test/mihomo-sidecar.test.mjs test/proxy-integration.test.mjs test/windows-portability.test.mjs test/core-ux-fixes.test.mjs test/net-proxy-doctor-fixes.test.mjs test/rust-proxy.test.mjs test/turn-recovery.test.mjs test/rust-acp-dedupe.test.mjs",
+    "test:real": "node test/real-host.mjs",
+    "test:real:soak": "node test/real-soak.mjs"
+  }
+}

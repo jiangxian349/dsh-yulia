@@ -1,0 +1,21 @@
+{
+  "codexBinary": "",
+  "firstResponseTimeoutMs": 45000,
+  "autoRepair": true,
+  "idleTimeoutMs": 180000,
+  "maxThreads": 12,
+  "queueTimeoutMs": 0,
+  "proxy": {
+    "mode": "inherit",
+    "customUrl": "",
+    "isolated": {
+      "autoFailover": true,
+      "allowSharedFallback": true,
+      "node": "",
+      "nodePriority": [],
+      "disabledNodes": ["DIRECT", "REJECT"],
+      "mihomoBinary": "",
+      "clashConfigPath": ""
+    }
+  }
+}

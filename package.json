@@ -1,0 +1,96 @@
+{
+  "name": "dsh-yulia",
+  "version": "1.0.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "ChatGPT via Codex and Antigravity ACP in one DeepSeek Harness plugin.",
+  "engines": {
+    "node": ">=20.12.0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-model-selection"
+      ]
+    }
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/en.json",
+    "locale/zh.json",
+    "CHANGELOG.md",
+    "antigravity-acp/deployment.js",
+    "antigravity-acp/diagnostics.js",
+    "antigravity-acp/digest.js",
+    "antigravity-acp/doctor/auth.js",
+    "antigravity-acp/doctor/clash.js",
+    "antigravity-acp/doctor/env.js",
+    "antigravity-acp/doctor/index.js",
+    "antigravity-acp/errors.js",
+    "antigravity-acp/fence.js",
+    "antigravity-acp/history.js",
+    "antigravity-acp/index.js",
+    "antigravity-acp/mcp.js",
+    "antigravity-acp/models-catalog.js",
+    "antigravity-acp/proxy/gateway.js",
+    "antigravity-acp/proxy/manager.js",
+    "antigravity-acp/proxy/mihomo-sidecar.js",
+    "antigravity-acp/quota.js",
+    "antigravity-acp/tools-policy.js",
+    "antigravity-acp/usage.js",
+    "chatgpt/codex-home.js",
+    "chatgpt/context.js",
+    "chatgpt/conversation.js",
+    "chatgpt/deployment.js",
+    "chatgpt/diagnostics.js",
+    "chatgpt/history.js",
+    "chatgpt/index.js",
+    "chatgpt/network.js",
+    "chatgpt/proxy/clash.js",
+    "chatgpt/proxy/gateway.js",
+    "chatgpt/proxy/manager.js",
+    "chatgpt/proxy/mihomo-sidecar.js",
+    "chatgpt/proxy/providers.js",
+    "chatgpt/reply.js",
+    "chatgpt/rpc.js",
+    "chatgpt/summary.js",
+    "shared/config-lock.js",
+    "shared/model-visibility.js",
+    "dsh-gpt-yulia.local.example.json",
+    "antigravity-acp.local.example.json",
+    "antigravity-acp.ssh.example.json",
+    "shared/settings.js",
+    "shared/native",
+    "shared/native.js",
+    "shared/native-sidecar.js",
+    "shared/transport.js"
+  ],
+  "scripts": {
+    "test": "npm run test:integrated && npm run test:gpt && npm run test:acp",
+    "test:gpt": "npm test --prefix chatgpt",
+    "test:acp": "npm test --prefix antigravity-acp",
+    "test:integrated": "node --test test/*.test.mjs",
+    "test:host": "pwsh -NoProfile -File tools/perf/host.ps1",
+    "build:client": "node tools/bundle/client.mjs",
+    "check:client": "node tools/bundle/client.mjs --check",
+    "build:rust": "node tools/build-native.mjs",
+    "test:rust": "cargo test --manifest-path native/Cargo.toml --locked",
+    "pack:rust": "node tools/bundle/package.mjs",
+    "test:ui": "node tools/perf/ui.mjs"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "clientName": "dsh",
+  "screenshotDir": "",
+  "routes": [
+    {
+      "id": "primary",
+      "provider": "antigravity",
+      "providerName": "Gemini (AI Pro)",
+      "mode": "local",
+      "modelId": "gemini-4-neon",
+      "modelName": "Gemini 4 Neon",
+      "mcpPort": 0
+    }
+  ],
+  "doctor": {
+    "enabled": true,
+    "proxyUrl": "",
+    "clash": {
+      "enabled": true,
+      "group": "",
+      "nodePriority": [],
+      "disabledNodes": ["DIRECT", "REJECT"],
+      "controllerUrl": "",
+      "secret": ""
+    }
+  }
+}

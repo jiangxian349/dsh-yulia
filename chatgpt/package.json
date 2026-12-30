@@ -1,0 +1,21 @@
+{
+  "name": "@dsh-yulia/gpt",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.12.0"
+  },
+  "scripts": {
+    "test": "node --test test/diagnostics.test.mjs test/model-visibility.test.mjs test/adapter.test.mjs test/conversation.test.mjs test/client.test.mjs test/context.test.mjs test/proxy-gateway.test.mjs test/mihomo-sidecar.test.mjs test/network.test.mjs test/clash.test.mjs test/codex-home.test.mjs test/rust-proxy.test.mjs test/rust-gpt.test.mjs",
+    "test:summary": "node test/real-summary.mjs",
+    "test:long": "node test/real-long.mjs",
+    "test:soak": "node test/real-soak.mjs",
+    "test:soak:offline": "node test/offline-soak.mjs",
+    "test:mihomo:local": "node test/local-mihomo.mjs",
+    "test:real": "node test/real-host.mjs",
+    "test:roles": "node test/real-roles.mjs",
+    "test:codex:local": "node test/local-codex.mjs",
+    "test:dsh": "node test/dsh-host.mjs",
+    "test:dsh:offline": "node test/dsh-host.mjs --offline"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Yulia 订阅",
+    "description": "在设置 → Yulia 订阅中管理 ChatGPT 和 Antigravity。分别使用 codex login 与 agy login 登录，可独立选择模型、查看额度和切换节点，支持独享代理，免开系统代理。"
+  }
+}

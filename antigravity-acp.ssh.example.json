@@ -1,0 +1,13 @@
+{
+  "routes": [
+    {
+      "id": "remote-example",
+      "provider": "antigravity-ssh",
+      "providerName": "Antigravity (SSH)",
+      "mode": "ssh",
+      "sshHost": "user@host.example",
+      "sshKey": "C:/path/to/identity",
+      "mcpPort": 0
+    }
+  ]
+}
